@@ -1,0 +1,565 @@
+openapi: 3.0.3
+info:
+  title: Hospital Management System API
+  version: "1.0.0"
+  description: |
+    Backend API for Admin / Doctor / Patient: authentication, departments, doctors,
+    availability, appointments, treatments, caching and Celery-triggered tasks.
+servers:
+  - url: http://127.0.0.1:5000/api
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        detail:
+          type: string
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        role: { type: string }
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password: { type: string }
+        expected_role: { type: string }
+    TokenResponse:
+      type: object
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+    Department:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: string }
+    DoctorSummary:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        department: { type: string }
+        experience: { type: integer }
+        email: { type: string }
+        phone: { type: string }
+    PatientSummary:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string }
+        phone: { type: string }
+    Appointment:
+      type: object
+      properties:
+        id: { type: integer }
+        patientId: { type: integer }
+        patient: { type: string }
+        doctorId: { type: integer }
+        doctor: { type: string }
+        date: { type: string, format: date }
+        time: { type: string }
+        status: { type: string }
+        paid: { type: boolean }
+        payment_method: { type: string }
+    Treatment:
+      type: object
+      properties:
+        id: { type: integer }
+        appointment_id: { type: integer }
+        diagnosis: { type: string }
+        prescription: { type: string }
+        notes: { type: string }
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ---------- Auth ----------
+  /register/patient:
+    post:
+      summary: Register patient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, name]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                name: { type: string }
+                email: { type: string }
+                phone: { type: string }
+      responses:
+        '201':
+          description: Patient registered
+          content: { application/json: { schema: { type: object } } }
+        '400': { description: Missing fields, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+  /register/doctor:
+    post:
+      summary: Register doctor (creates user + doctor)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, name]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                name: { type: string }
+                specialization_id: { type: integer }
+                department_name: { type: string }
+                experience: { type: integer }
+                email: { type: string }
+                phone: { type: string }
+      responses:
+        '201': { description: Doctor created }
+  /login:
+    post:
+      summary: Login and receive JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401':
+          description: Invalid credentials
+
+  # ---------- Admin ----------
+  /admin/departments:
+    get:
+      summary: Admin - list departments
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: List of departments
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Department' }
+    post:
+      summary: Admin - add department
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                description: { type: string }
+      responses:
+        '201': { description: Department created }
+        '409': { description: Department exists, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+
+  /admin/doctors:
+    get:
+      summary: Admin - list doctors
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: List of doctors, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/DoctorSummary' } } } } }
+    post:
+      summary: Admin - add doctor (creates user+doctor)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, name]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                name: { type: string }
+                specialization_id: { type: integer }
+                department_name: { type: string }
+                experience: { type: integer }
+                email: { type: string }
+                phone: { type: string }
+      responses:
+        '201': { description: Doctor added }
+
+  /admin/doctors/{doctor_id}:
+    put:
+      summary: Admin - update doctor
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: doctor_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                experience: { type: integer }
+                email: { type: string }
+                phone: { type: string }
+                specialization_id: { type: integer }
+                department_name: { type: string }
+                is_active: { type: boolean }
+      responses:
+        '200': { description: Doctor updated }
+    delete:
+      summary: Admin - mark doctor inactive
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: doctor_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Doctor marked inactive }
+
+  /admin/patients:
+    get:
+      summary: Admin - list patients
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: List of patients, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/PatientSummary' } } } } }
+
+  /admin/patients/{patient_id}/history:
+    get:
+      summary: Admin - patient appointment history
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: patient_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: appointment list, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Appointment' } } } } }
+
+  /admin/doctors/{doctor_id}/history:
+    get:
+      summary: Admin - doctor appointment history
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: doctor_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: appointment list, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Appointment' } } } } }
+
+  /admin/stats:
+    get:
+      summary: Admin - dashboard stats
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Counts summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  doctorsCount: { type: integer }
+                  patientsCount: { type: integer }
+                  appointmentsCount: { type: integer }
+                  upcoming: { type: integer }
+                  completed: { type: integer }
+
+  # ---------- Doctor ----------
+  /doctor/profile:
+    get:
+      summary: Doctor - get own profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: doctor object, content: { application/json: { schema: { $ref: '#/components/schemas/DoctorSummary' } } } }
+    put:
+      summary: Doctor - update own profile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                email: { type: string }
+                phone: { type: string }
+                experience: { type: integer }
+                specialization_id: { type: integer }
+      responses:
+        '200': { description: profile updated }
+
+  /doctor/availability:
+    post:
+      summary: Doctor - set availability for a date
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date]
+              properties:
+                date: { type: string, format: date }
+                morning_start: { type: string }
+                morning_end: { type: string }
+                evening_start: { type: string }
+                evening_end: { type: string }
+      responses:
+        '200': { description: availability set }
+    get:
+      summary: Doctor - list upcoming availability
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: list, content: { application/json: { schema: { type: array, items: { type: object } } } } }
+
+  /doctor/appointments:
+    get:
+      summary: Doctor - upcoming appointments
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: list of appointments, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Appointment' } } } } }
+
+  /doctor/appointments/today:
+    get:
+      summary: Doctor - today's appointments
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: today's appointments }
+
+  /doctor/appointments/{appointment_id}/complete:
+    post:
+      summary: Doctor - mark appointment completed (optionally add treatment)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: appointment_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                paid: { type: boolean }
+                payment_method: { type: string }
+                treatment:
+                  type: object
+                  properties:
+                    diagnosis: { type: string }
+                    prescription: { type: string }
+                    notes: { type: string }
+      responses:
+        '200': { description: appointment updated }
+
+  /doctor/appointments/{appointment_id}/prescription:
+    post:
+      summary: Doctor - add/update prescription/treatment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: appointment_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                diagnosis: { type: string }
+                prescription: { type: string }
+                notes: { type: string }
+      responses:
+        '200': { description: prescription saved }
+
+  /doctor/appointments/{appointment_id}/treatment:
+    get:
+      summary: Doctor - get treatment for appointment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: appointment_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: treatment object, content: { application/json: { schema: { $ref: '#/components/schemas/Treatment' } } } }
+
+  /doctor/history:
+    get:
+      summary: Doctor - appointment history
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: list }
+
+  /doctor/patients/{patient_id}/history:
+    get:
+      summary: Doctor - view patient's history (scoped to this doctor)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: patient_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: list }
+
+  # ---------- Patient ----------
+  /patient/departments:
+    get:
+      summary: Public - list departments (cached)
+      responses:
+        '200': { description: departments list, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Department' } } } } }
+
+  /patient/doctors:
+    get:
+      summary: Public - list active doctors (optional department_id)
+      parameters:
+        - name: department_id
+          in: query
+          schema: { type: integer }
+      responses:
+        '200': { description: list of doctors, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/DoctorSummary' } } } } }
+
+  /patient/doctors/{doctor_id}/availability:
+    get:
+      summary: Public - doctor's availability next 7 days
+      parameters:
+        - name: doctor_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: availability list }
+
+  /patient/appointments:
+    get:
+      summary: Patient - list own appointments (cached per patient)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: appointment list, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Appointment' } } } } }
+    post:
+      summary: Patient - book appointment
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [doctor_id, date, time]
+              properties:
+                doctor_id: { type: integer }
+                date: { type: string, format: date }
+                time: { type: string }
+      responses:
+        '201': { description: appointment booked }
+        '409': { description: conflict/double booking, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+
+  /patient/appointments/{appointment_id}/cancel:
+    post:
+      summary: Patient - cancel own appointment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: appointment_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: appointment cancelled }
+
+  /patient/export:
+    get:
+      summary: Patient - export own appointments as CSV
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: "CSV file (content-disposition: attachment)" }
+
+  /patient/pay:
+    post:
+      summary: Patient - pay for appointment (mock)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appointment_id, amount]
+              properties:
+                appointment_id: { type: integer }
+                amount: { type: number }
+                method: { type: string }
+      responses:
+        '200': { description: payment successful }
+
+  /patient/pay/{appointment_id}/cash:
+    post:
+      summary: Patient - mark appointment as paid (cash)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: appointment_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: marked as cash payment }
+
+  /patient/appointments/{appointment_id}/treatment:
+    get:
+      summary: Patient - get treatment for own appointment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: appointment_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: treatment object }
+
+  /patient/history/email:
+    post:
+      summary: Patient - trigger Celery to generate & email patient history CSV
+      security: [{ bearerAuth: [] }]
+      responses:
+        '202':
+          description: Task scheduled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  task_id: { type: string }
+                  patient_id: { type: integer }
+                  patient_name: { type: string }
+
